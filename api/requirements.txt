@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+psycopg[binary]
+python-multipart
+redis
+bcrypt<5
+python-jose[cryptography]

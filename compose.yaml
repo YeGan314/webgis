@@ -1,0 +1,123 @@
+name: webgis
+
+services:
+  postgis:
+    image: postgis/postgis:18-3.6
+    container_name: webgis-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - D:/services/postgres:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    container_name: webgis-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - D:/services/redis/data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  geoserver:
+    image: docker.osgeo.org/geoserver:2.28.x
+    container_name: webgis-geoserver
+    restart: unless-stopped
+    environment:
+      GEOSERVER_ADMIN_USER: ${GEOSERVER_ADMIN_USER}
+      GEOSERVER_ADMIN_PASSWORD: ${GEOSERVER_ADMIN_PASSWORD}
+    ports:
+      - "${GEOSERVER_PORT}:8080"
+    volumes:
+      - D:/services/geoserver-data:/opt/geoserver_data
+    depends_on:
+      postgis:
+        condition: service_healthy
+
+  martin:
+    image: ghcr.io/maplibre/martin:latest
+    container_name: webgis-martin
+    restart: unless-stopped
+    command: ["--config", "/config/martin.yaml"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB}
+    ports:
+      - "${MARTIN_PORT}:3000"
+    volumes:
+      - ./martin:/config:ro
+    depends_on:
+      postgis:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ./api
+    container_name: webgis-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      UPLOAD_ROOT: /data/uploads
+      GEOSERVER_PUBLIC_URL: http://127.0.0.1:${GEOSERVER_PORT}/geoserver
+      MARTIN_PUBLIC_URL: http://127.0.0.1:${MARTIN_PORT}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-webgis-dev-change-me}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-720}
+    ports:
+      - "${API_PORT}:8000"
+    volumes:
+      - E:/gis-data/raw/uploads:/data/uploads
+    depends_on:
+      postgis:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./worker
+    container_name: webgis-worker
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      WORKER_POLL_SECONDS: 5
+    volumes:
+      - E:/gis-data/raw/uploads:/data/uploads
+    depends_on:
+      postgis:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:1.29-alpine
+    container_name: webgis-nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_HTTP_PORT}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+      - geoserver
+      - martin
+
+networks:
+  default:
+    name: webgis-net
